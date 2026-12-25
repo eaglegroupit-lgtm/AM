@@ -1,0 +1,67 @@
+name: Restaurant Supabase watchdog
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: ams-resume
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify the menu and resume only a confirmed paused ams project
+        env:
+          AMS_TOKEN: ${{ secrets.AMS_SUPABASE_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          const ref = 'etblptntxvcuwqhjsftt'
+          const project = 'https://api.supabase.com/v1/projects/' + ref
+          const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+          const request = (url, opts={}) => fetch(url,{...opts, redirect:'error', signal:AbortSignal.timeout(15000)})
+          async function menu(){
+            const results = await Promise.all(['categories','items','settings'].map(async name=>{
+              try {
+                const r=await request('https://am-one-topaz.vercel.app/api/'+name)
+                if(r.status!==200) return name+' HTTP '+r.status
+                const data=await r.json()
+                const valid=name==='settings' ? data && typeof data==='object' && !Array.isArray(data) && Object.keys(data).length :
+                  Array.isArray(data) && data.some(row=>typeof row?.name==='string' && row.name.trim())
+                return valid ? null : name+' missing data'
+              } catch {return name+' unreachable or invalid JSON'}
+            }))
+            console.log(results.filter(Boolean).join(', ') || 'Menu passed')
+            return results.every(x=>!x)
+          }
+          async function status(){
+            const r=await request(project,{headers})
+            if(!r.ok) throw Error('Supabase status HTTP '+r.status)
+            const p=await r.json()
+            if((p.ref??p.id)!==ref || p.name!=='ams') throw Error('Project mismatch')
+            return p.status
+          }
+          let healthy=await menu()
+          if(!healthy){await sleep(15000);healthy=await menu()}
+          if(!process.env.AMS_TOKEN) throw Error('Configure AMS_SUPABASE_TOKEN in Actions secrets')
+          const headers={Authorization:'Bearer '+process.env.AMS_TOKEN}
+          const state=await status()
+          console.log('Supabase status', state)
+          if(state==='ACTIVE_HEALTHY' && healthy) process.exit(0)
+          if(healthy || state!=='INACTIVE') throw Error('Investigate health. No restore attempted.')
+          await sleep(10000)
+          if(await status()!=='INACTIVE') throw Error('Status changed. No restore attempted.')
+          const response=await request(project+'/restore',{method:'POST',headers})
+          if(!response.ok) throw Error('Supabase resume HTTP '+response.status)
+          console.log('Resume requested once')
+          for(let i=0;i<10;i++){
+            await sleep(45000)
+            if(await status()==='ACTIVE_HEALTHY' && await menu()){
+              console.log('Restored and verified')
+              process.exit(0)
+            }
+          }
+          throw Error('Recovery pending or menu unavailable. Check dashboard before retrying.')
+          JS
