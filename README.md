@@ -32,7 +32,7 @@ AMSQR/
 │   ├── src/
 │   │   ├── db/
 │   │   │   ├── db.js            # SQLite connection + schema
-│   │   │   └── seed.js          # Seeds categories/items/admin/settings
+│   │   │   └── setup.js         # Manual database setup and password reset
 │   │   ├── middleware/
 │   │   │   ├── auth.js          # JWT verification middleware
 │   │   │   └── upload.js        # Multer image upload config
@@ -88,14 +88,19 @@ AMSQR/
 ```bash
 cd backend
 npm install
-cp .env.example .env      # already present with working defaults
-npm run seed               # creates SQLite DB, seeds menu + admin user
+cp .env.example .env      # then fill in DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD
+npm run db:setup           # creates missing tables, fills an empty database
 npm run dev                 # starts API on http://localhost:5000
 ```
 
-Default admin login (from `.env`): **admin / Amutha@123** — change it
-immediately from **Admin → Settings → Change Password** after first login,
-and change `JWT_SECRET` in `.env` before deploying.
+There is no default login. Set a private `ADMIN_PASSWORD` (at least 12
+characters) and `JWT_SECRET` (at least 32) in the environment. The first login
+with `ADMIN_PASSWORD` creates the account; after that, change it from
+**Admin → Settings → Change Password**. If the password is lost, set a new
+`ADMIN_PASSWORD` and run `npm run admin:password`.
+
+The server never changes tables by itself. After a change to the schema, run
+`npm run db:setup` by hand.
 
 ### 2. Frontend
 

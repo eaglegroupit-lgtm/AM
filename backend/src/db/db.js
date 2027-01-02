@@ -2,6 +2,7 @@ import "dotenv/config";
 import pg from "pg";
 import bcrypt from "bcryptjs";
 import { defaultCategories, defaultItems, defaultSettings } from "./defaultData.js";
+import { getConfiguredAdmin } from "../utils/credentials.js";
 
 const { Pool } = pg;
 
@@ -25,6 +26,8 @@ export function getPool() {
       connectionString,
       ssl: { rejectUnauthorized: false },
     });
+    // Without a listener, a dropped idle connection stops the whole process.
+    _pool.on("error", (err) => console.error("Idle database connection lost:", err.message));
   }
   return _pool;
 }
@@ -119,17 +122,19 @@ export async function initDb() {
   `);
 }
 
-export async function seedDefaults(options = {}) {
-  const { force = false } = options;
+// Manual setup only (see setup.js). It changes tables and can merge duplicate
+// dishes, so it must never run while customers are being served.
+export async function seedDefaults() {
   await initDb();
 
-  if (force) {
+  const categoryCount = Number((await query("SELECT COUNT(*) AS count FROM categories")).rows[0].count);
+  if (categoryCount === 0) {
     await transaction(async (client) => {
-      await client.query("TRUNCATE TABLE items, categories RESTART IDENTITY CASCADE");
       for (const category of defaultCategories) {
         await client.query(
           `INSERT INTO categories (id, name, slug, icon, sort_order)
-           VALUES ($1, $2, $3, $4, $5)`,
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (id) DO NOTHING`,
           [category.id, category.name, category.slug, category.icon || "", category.sort_order]
         );
       }
@@ -160,80 +165,41 @@ export async function seedDefaults(options = {}) {
       await client.query("SELECT setval(pg_get_serial_sequence('items', 'id'), COALESCE((SELECT MAX(id) FROM items), 1))");
     });
   } else {
-    const categoryCount = Number((await query("SELECT COUNT(*) AS count FROM categories")).rows[0].count);
-    if (categoryCount === 0) {
-      await transaction(async (client) => {
-        for (const category of defaultCategories) {
-          await client.query(
-            `INSERT INTO categories (id, name, slug, icon, sort_order)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (id) DO NOTHING`,
-            [category.id, category.name, category.slug, category.icon || "", category.sort_order]
-          );
+    // Auto-deduplicate any existing items in the database that share the exact dish name
+    try {
+      const { rows: allDbItems } = await query("SELECT * FROM items ORDER BY id ASC");
+      const duplicatesByName = new Map();
+      for (const item of allDbItems) {
+        const key = item.name.trim().toLowerCase();
+        if (!duplicatesByName.has(key)) {
+          duplicatesByName.set(key, [item]);
+        } else {
+          duplicatesByName.get(key).push(item);
         }
-        for (const item of defaultItems) {
-          await client.query(
-            `INSERT INTO items
-              (category_id, name, description, price, image, is_available, is_popular, is_chef_recommended, is_new, sort_order, is_breakfast, is_lunch, is_snacks, is_dinner)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-            [
-              item.category_id,
-              item.name,
-              item.description || "",
-              item.price,
-              item.image || "",
-              Boolean(item.is_available),
-              Boolean(item.is_popular),
-              Boolean(item.is_chef_recommended),
-              Boolean(item.is_new),
-              item.sort_order,
-              item.is_breakfast !== false,
-              item.is_lunch !== false,
-              item.is_snacks !== false,
-              item.is_dinner !== false,
-            ]
-          );
-        }
-        await client.query("SELECT setval(pg_get_serial_sequence('categories', 'id'), COALESCE((SELECT MAX(id) FROM categories), 1))");
-        await client.query("SELECT setval(pg_get_serial_sequence('items', 'id'), COALESCE((SELECT MAX(id) FROM items), 1))");
-      });
-    } else {
-      // Auto-deduplicate any existing items in the database that share the exact dish name
-      try {
-        const { rows: allDbItems } = await query("SELECT * FROM items ORDER BY id ASC");
-        const duplicatesByName = new Map();
-        for (const item of allDbItems) {
-          const key = item.name.trim().toLowerCase();
-          if (!duplicatesByName.has(key)) {
-            duplicatesByName.set(key, [item]);
-          } else {
-            duplicatesByName.get(key).push(item);
-          }
-        }
-        for (const [key, group] of duplicatesByName.entries()) {
-          if (group.length > 1) {
-            const primary = group[0];
-            const is_breakfast = group.some((i) => i.is_breakfast || i.category_id === 1);
-            const is_lunch = group.some((i) => i.is_lunch || i.category_id === 2);
-            const is_snacks = group.some((i) => i.is_snacks || i.category_id === 3);
-            const is_dinner = group.some((i) => i.is_dinner || i.category_id === 4);
-            const bestImage = group.find((i) => i.image)?.image || primary.image;
-            const is_popular = group.some((i) => i.is_popular);
-            const is_chef_recommended = group.some((i) => i.is_chef_recommended);
-            const is_new = group.some((i) => i.is_new);
-
-            await query(
-              `UPDATE items SET is_breakfast = $1, is_lunch = $2, is_snacks = $3, is_dinner = $4, image = $5, is_popular = $6, is_chef_recommended = $7, is_new = $8 WHERE id = $9`,
-              [is_breakfast, is_lunch, is_snacks, is_dinner, bestImage, is_popular, is_chef_recommended, is_new, primary.id]
-            );
-
-            const duplicateIds = group.slice(1).map((i) => i.id);
-            await query(`DELETE FROM items WHERE id = ANY($1::int[])`, [duplicateIds]);
-          }
-        }
-      } catch (dedupErr) {
-        console.warn("Auto-deduplication check skipped:", dedupErr.message);
       }
+      for (const [key, group] of duplicatesByName.entries()) {
+        if (group.length > 1) {
+          const primary = group[0];
+          const is_breakfast = group.some((i) => i.is_breakfast || i.category_id === 1);
+          const is_lunch = group.some((i) => i.is_lunch || i.category_id === 2);
+          const is_snacks = group.some((i) => i.is_snacks || i.category_id === 3);
+          const is_dinner = group.some((i) => i.is_dinner || i.category_id === 4);
+          const bestImage = group.find((i) => i.image)?.image || primary.image;
+          const is_popular = group.some((i) => i.is_popular);
+          const is_chef_recommended = group.some((i) => i.is_chef_recommended);
+          const is_new = group.some((i) => i.is_new);
+
+          await query(
+            `UPDATE items SET is_breakfast = $1, is_lunch = $2, is_snacks = $3, is_dinner = $4, image = $5, is_popular = $6, is_chef_recommended = $7, is_new = $8 WHERE id = $9`,
+            [is_breakfast, is_lunch, is_snacks, is_dinner, bestImage, is_popular, is_chef_recommended, is_new, primary.id]
+          );
+
+          const duplicateIds = group.slice(1).map((i) => i.id);
+          await query(`DELETE FROM items WHERE id = ANY($1::int[])`, [duplicateIds]);
+        }
+      }
+    } catch (dedupErr) {
+      console.warn("Auto-deduplication check skipped:", dedupErr.message);
     }
   }
 
@@ -264,27 +230,30 @@ export async function seedDefaults(options = {}) {
     );
   }
 
-  const username = process.env.ADMIN_USERNAME || "ams";
-  const password = process.env.ADMIN_PASSWORD || "ams";
-  const hash = bcrypt.hashSync(password, 10);
+  const admin = getConfiguredAdmin();
+  if (admin) {
+    await query(
+      `INSERT INTO admins (username, password_hash)
+       VALUES ($1, $2)
+       ON CONFLICT (username) DO NOTHING`,
+      [admin.username, bcrypt.hashSync(admin.password, 10)]
+    );
+  } else {
+    console.warn("No admin created: set a private ADMIN_PASSWORD of at least 12 characters.");
+  }
+}
+
+// Stores ADMIN_PASSWORD for ADMIN_USERNAME, replacing the previous password.
+export async function setAdminPassword() {
+  const admin = getConfiguredAdmin();
+  if (!admin) throw new Error("Set a private ADMIN_PASSWORD of at least 12 characters");
   await query(
     `INSERT INTO admins (username, password_hash)
      VALUES ($1, $2)
      ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash`,
-    [username, hash]
+    [admin.username, bcrypt.hashSync(admin.password, 10)]
   );
+  return admin.username;
 }
 
-let _initPromise = null;
-
-export async function ensureDbInitialized() {
-  if (!_initPromise) {
-    _initPromise = seedDefaults().catch((err) => {
-      _initPromise = null;
-      throw err;
-    });
-  }
-  return _initPromise;
-}
-
-export default { query, transaction, initDb, seedDefaults, ensureDbInitialized, getPool };
+export default { query, transaction, initDb, seedDefaults, setAdminPassword, getPool };

@@ -7,8 +7,8 @@ import { useAuth } from "../../context/AuthContext";
 export default function AdminLogin() {
   const { login, isAuthenticated, loading } = useAuth();
   const navigate = useNavigate();
-  const [username, setUsername] = useState("ams");
-  const [password, setPassword] = useState("ams");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -56,7 +56,7 @@ export default function AdminLogin() {
             required
             autoFocus
             className="w-full rounded-xl bg-[#FAF6EC] border border-[#B8860B]/30 py-2.5 pl-10 pr-3 text-sm text-[#2B2013] outline-none focus:border-[#A6291A] font-semibold transition-colors"
-            placeholder="ams"
+            placeholder="Username"
           />
         </div>
 
@@ -92,7 +92,7 @@ export default function AdminLogin() {
           disabled={submitting}
           className="w-full rounded-xl bg-gradient-to-r from-[#A6291A] via-[#B8860B] to-[#D4AF37] hover:from-[#8B0000] hover:to-[#B8860B] py-3 text-sm font-extrabold text-white shadow-lg disabled:opacity-60 transition-all cursor-pointer"
         >
-          {submitting ? "Signing in..." : "Sign In (ams / ams)"}
+          {submitting ? "Signing in..." : "Sign In"}
         </motion.button>
 
         <p className="mt-6 text-center text-[11px] text-cream/30">

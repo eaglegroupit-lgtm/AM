@@ -25,5 +25,10 @@
         "service": "frontend"
       }
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "fix/menu-security": false
+    }
+  }
 }

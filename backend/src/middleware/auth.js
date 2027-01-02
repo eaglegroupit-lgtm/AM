@@ -1,4 +1,5 @@
 import jwt from "jsonwebtoken";
+import { getJwtSecret } from "../utils/credentials.js";
 
 export function requireAuth(req, res, next) {
   const header = req.headers.authorization || "";
@@ -8,12 +9,17 @@ export function requireAuth(req, res, next) {
     return res.status(401).json({ error: "Authentication required" });
   }
 
+  let secret;
   try {
-    const secret = process.env.JWT_SECRET || "amutha-surabi-secret-key-2026";
-    const payload = jwt.verify(token, secret);
-    req.admin = payload;
-    next();
+    secret = getJwtSecret();
+  } catch (error) {
+    return next(error);
+  }
+
+  try {
+    req.admin = jwt.verify(token, secret, { algorithms: ["HS256"] });
   } catch {
     return res.status(401).json({ error: "Invalid or expired session" });
   }
+  next();
 }
